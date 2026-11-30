@@ -10,10 +10,10 @@ use MediaWiki\Deferred\DeferredUpdates;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\Shell\Shell;
 use Miraheze\ImportDump\ConfigNames;
-use Miraheze\ImportDump\Hooks\ImportDumpGetTargetStateHook;
-use Miraheze\ImportDump\Hooks\ImportDumpJobAfterImportHook;
-use Miraheze\ImportDump\Hooks\ImportDumpJobGetFileHook;
-use Miraheze\ImportDump\Hooks\ImportDumpRequestStatusUpdateHook;
+use Miraheze\ImportDump\Hooks\RequestImportGetTargetStateHook;
+use Miraheze\ImportDump\Hooks\RequestImportImagesGetFilesHook;
+use Miraheze\ImportDump\Hooks\RequestImportStatusUpdateHook;
+use Miraheze\ImportDump\Hooks\RequestImportXmlGetFileHook;
 use Miraheze\ImportDump\Request\RequestManager;
 use Miraheze\ImportDump\Request\RequestStatus;
 use Miraheze\ImportDump\Request\RequestType;
@@ -30,11 +30,11 @@ use function explode;
 use function in_array;
 use function is_array;
 
-class ImportDump implements
-	ImportDumpGetTargetStateHook,
-	ImportDumpJobAfterImportHook,
-	ImportDumpJobGetFileHook,
-	ImportDumpRequestStatusUpdateHook
+class RequestImport implements
+	RequestImportGetTargetStateHook,
+	RequestImportImagesGetFilesHook,
+	RequestImportStatusUpdateHook,
+	RequestImportXmlGetFileHook
 {
 
 	private const array LIMITS = [ 'memory' => 0, 'filesize' => 0, 'time' => 0, 'walltime' => 0 ];
@@ -65,7 +65,7 @@ class ImportDump implements
 	}
 
 	/** @inheritDoc */
-	public function onImportDumpGetTargetState(
+	public function onRequestImportGetTargetState(
 		string $target,
 		array $requesterGroups,
 		?array &$extensions,
@@ -98,38 +98,8 @@ class ImportDump implements
 		$rights = array_values( array_unique( $rights ) );
 	}
 
-	/**
-	 * @inheritDoc
-	 * @param RequestManager $requestManager @phan-unused-param
-	 */
-	public function onImportDumpJobAfterImport(
-		string $filePath,
-		RequestManager $requestManager
-	): void {
-		Shell::command( '/bin/rm', $filePath )
-			->limits( self::LIMITS )
-			->disableSandbox()
-			->execute();
-	}
-
 	/** @inheritDoc */
-	public function onImportDumpJobGetFile(
-		string &$filePath,
-		RequestManager $requestManager
-	): void {
-		Shell::command(
-			'swift', 'download',
-			$this->getContainer(),
-			$requestManager->getSplitFilePath(),
-			'-o', $filePath,
-			...$this->getAuthArguments()
-		)->limits( self::LIMITS )
-			->disableSandbox()
-			->execute();
-	}
-
-	/** @inheritDoc */
-	public function onImportImagesJobGetFiles(
+	public function onRequestImportImagesGetFiles(
 		string $directory,
 		RequestManager $requestManager,
 		int $offset,
@@ -168,7 +138,7 @@ class ImportDump implements
 	 * @inheritDoc
 	 * @param RequestStatus $oldStatus @phan-unused-param
 	 */
-	public function onImportDumpRequestStatusUpdate(
+	public function onRequestImportStatusUpdate(
 		RequestManager $requestManager,
 		RequestStatus $newStatus,
 		RequestStatus $oldStatus
@@ -222,6 +192,22 @@ class ImportDump implements
 				] );
 			}
 		} );
+	}
+
+	/** @inheritDoc */
+	public function onRequestImportXmlGetFile(
+		string &$filePath,
+		RequestManager $requestManager
+	): void {
+		Shell::command(
+			'swift', 'download',
+			$this->getContainer(),
+			$requestManager->getSplitFilePath(),
+			'-o', $filePath,
+			...$this->getAuthArguments()
+		)->limits( self::LIMITS )
+			->disableSandbox()
+			->execute();
 	}
 
 	private function getContainer(): string {
