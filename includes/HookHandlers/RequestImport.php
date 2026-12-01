@@ -12,8 +12,10 @@ use MediaWiki\Shell\Shell;
 use Miraheze\ManageWiki\Helpers\Factories\DataStoreFactory;
 use Miraheze\ManageWiki\Helpers\Factories\ModuleFactory;
 use Miraheze\RequestImport\ConfigNames;
+// use Miraheze\RequestImport\Hooks\RequestImportCreateNamespacesHook;
 use Miraheze\RequestImport\Hooks\RequestImportGetTargetStateHook;
 use Miraheze\RequestImport\Hooks\RequestImportImagesGetFilesHook;
+// use Miraheze\RequestImport\Hooks\RequestImportIsTargetEmptyHook;
 use Miraheze\RequestImport\Hooks\RequestImportStatusUpdateHook;
 use Miraheze\RequestImport\Hooks\RequestImportXmlGetFileHook;
 use Miraheze\RequestImport\Request\RequestManager;
@@ -29,13 +31,32 @@ use function array_values;
 use function explode;
 use function in_array;
 use function is_array;
+use function is_string;
+use function str_replace;
+use const CONTENT_MODEL_WIKITEXT;
 
 class RequestImport implements
+	// RequestImportCreateNamespacesHook,
 	RequestImportGetTargetStateHook,
 	RequestImportImagesGetFilesHook,
+	// RequestImportIsTargetEmptyHook,
 	RequestImportStatusUpdateHook,
 	RequestImportXmlGetFileHook
 {
+
+	/** The addresses of the licenses that a wiki can pick, as GlobalSettings.php of the configuration sets them. */
+	private const array LICENSE_URLS = [
+		'cc-by' => 'https://creativecommons.org/licenses/by/4.0',
+		'cc-by-nc' => 'https://creativecommons.org/licenses/by-nc/4.0/',
+		'cc-by-nc-nd' => 'https://creativecommons.org/licenses/by-nc-nd/4.0/',
+		'cc-by-nd' => 'https://creativecommons.org/licenses/by-nd/4.0/',
+		'cc-by-sa' => 'https://creativecommons.org/licenses/by-sa/4.0/',
+		'cc-by-sa-2-0-kr' => 'https://creativecommons.org/licenses/by-sa/2.0/kr',
+		'cc-by-sa-nc' => 'https://creativecommons.org/licenses/by-nc-sa/4.0/',
+		'cc-pd' => 'https://creativecommons.org/publicdomain/zero/1.0/',
+		'gfdl' => 'https://www.gnu.org/licenses/fdl-1.3.en.html',
+		'gpl-v3' => 'https://www.gnu.org/licenses/gpl-3.0-standalone.html',
+	];
 
 	private const array LIMITS = [ 'memory' => 0, 'filesize' => 0, 'time' => 0, 'walltime' => 0 ];
 
@@ -65,6 +86,51 @@ class RequestImport implements
 	}
 
 	/** @inheritDoc */
+	public function onRequestImportCreateNamespaces(
+		string $target,
+		array $namespaces,
+		array &$created
+	): void {
+		// A namespace and its talk namespace are added together, and the ones that cannot be added,
+		// such as when the name is taken, are left out so that the others still are.
+		foreach ( $namespaces as $id => $namespace ) {
+			if ( $id % 2 === 1 || !isset( $namespaces[$id + 1] ) ) {
+				continue;
+			}
+
+			$module = $this->moduleFactory->namespaces( $target );
+			if ( $module->exists( $id ) || $module->exists( $id + 1 ) ) {
+				continue;
+			}
+
+			foreach ( [ $id, $id + 1 ] as $nsId ) {
+				$module->modify( $nsId, [
+					'name' => str_replace( ' ', '_', $namespaces[$nsId]['name'] ),
+					'searchable' => (int)$namespaces[$nsId]['content'],
+					'subpages' => 0,
+					'content' => (int)$namespaces[$nsId]['content'],
+					'contentmodel' => CONTENT_MODEL_WIKITEXT,
+					'protection' => '',
+					'aliases' => [],
+					'core' => 0,
+					'additional' => [],
+				], maintainPrefix: false );
+			}
+
+			if ( $module->getErrors() ) {
+				continue;
+			}
+
+			// There is nothing to move, as the pages are only added after this.
+			$module->disableNamespaceMigrationJob();
+			$module->commit();
+
+			$created[] = $id;
+			$created[] = $id + 1;
+		}
+	}
+
+	/** @inheritDoc */
 	public function onRequestImportGetTargetState(
 		string $target,
 		array $requesterGroups,
@@ -75,6 +141,11 @@ class RequestImport implements
 		$extensions = $this->moduleFactory->extensions( $target )->listNames();
 		$settings['allowEntityImport'] = (bool)$this->moduleFactory
 			->settings( $target )->list( 'wmgAllowEntityImport' );
+
+		$license = $this->getLicenseUrl( $target );
+		if ( $license !== null ) {
+			$settings['license'] = [ $license ];
+		}
 
 		$fileExtensions = $this->moduleFactory->settings( $target )->list( 'wgFileExtensions' );
 		if ( is_array( $fileExtensions ) && $fileExtensions !== [] ) {
@@ -96,6 +167,34 @@ class RequestImport implements
 		}
 
 		$rights = array_values( array_unique( $rights ) );
+	}
+
+	/** @inheritDoc */
+	public function onRequestImportIsTargetEmpty( string $target, ?bool &$empty ): void {
+		$dbr = $this->connectionProvider->getReplicaDatabase( $target );
+
+		// A new wiki starts with a main page, and nothing else that the IDs could clash with.
+		$pages = (int)$dbr->newSelectQueryBuilder()
+			->select( 'COUNT(*)' )
+			->from( 'page' )
+			->caller( __METHOD__ )
+			->fetchField();
+
+		$revisions = (int)$dbr->newSelectQueryBuilder()
+			->select( 'COUNT(*)' )
+			->from( 'revision' )
+			->caller( __METHOD__ )
+			->fetchField();
+
+		$empty = $pages <= 1 && $revisions <= 1;
+	}
+
+	/** The address of the license that the content of a wiki is under, or null if it is not under one that has one. */
+	private function getLicenseUrl( string $target ): ?string {
+		$license = $this->moduleFactory->settings( $target )->list( 'wmgWikiLicense' );
+
+		// A wiki that has not picked a license is under the default one.
+		return self::LICENSE_URLS[is_string( $license ) && $license !== '' ? $license : 'cc-by-sa'] ?? null;
 	}
 
 	/** @inheritDoc */
