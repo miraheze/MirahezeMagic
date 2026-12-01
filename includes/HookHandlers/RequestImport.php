@@ -24,6 +24,7 @@ use Miraheze\RequestImport\Request\RequestType;
 use Throwable;
 use Wikimedia\Rdbms\IConnectionProvider;
 use function array_filter;
+use function array_keys;
 use function array_merge;
 use function array_slice;
 use function array_unique;
@@ -93,7 +94,7 @@ class RequestImport implements
 	): void {
 		// A namespace and its talk namespace are added together, and the ones that cannot be added,
 		// such as when the name is taken, are left out so that the others still are.
-		foreach ( $namespaces as $id => $namespace ) {
+		foreach ( array_keys( $namespaces ) as $id ) {
 			if ( $id % 2 === 1 || !isset( $namespaces[$id + 1] ) ) {
 				continue;
 			}
