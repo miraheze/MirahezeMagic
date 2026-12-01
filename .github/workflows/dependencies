@@ -16,9 +16,9 @@ Echo:
 GlobalUserPage:
   branch: auto
   repo: auto
-ImportDump:
-  branch: main
-  repo: https://github.com/miraheze/ImportDump
 ManageWiki:
   branch: main
   repo: https://github.com/miraheze/ManageWiki
+RequestImport:
+  branch: main
+  repo: https://github.com/miraheze/RequestImport
