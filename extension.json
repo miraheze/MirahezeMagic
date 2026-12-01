@@ -142,10 +142,16 @@
 		"RecentChange_save": {
 			"handler": "Main"
 		},
+		"RequestImportCreateNamespaces": {
+			"handler": "RequestImport"
+		},
 		"RequestImportGetTargetState": {
 			"handler": "RequestImport"
 		},
 		"RequestImportImagesGetFiles": {
+			"handler": "RequestImport"
+		},
+		"RequestImportIsTargetEmpty": {
 			"handler": "RequestImport"
 		},
 		"RequestImportStatusUpdate": {
