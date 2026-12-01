@@ -213,8 +213,8 @@ class RequestImport implements
 	private function getContainer(): string {
 		$dbr = $this->connectionProvider->getReplicaDatabase( RequestManager::VIRTUAL_DOMAIN );
 		return $dbr->getDomainID() === 'metawikibeta' ?
-			'miraheze-metawikibeta-local-public' :
-			'miraheze-metawiki-local-public';
+			'miraheze-metawikibeta-requestimport' :
+			'miraheze-metawiki-requestimport';
 	}
 
 	/** @return string[] */
