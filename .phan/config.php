@@ -10,9 +10,9 @@ $cfg['directory_list'] = array_merge(
 		'../../extensions/DataDump',
 		'../../extensions/Echo',
 		'../../extensions/GlobalUserPage',
-		'../../extensions/ImportDump',
 		'../../extensions/ManageWiki',
 		'../../extensions/MatomoAnalytics',
+		'../../extensions/RequestImport',
 	]
 );
 
@@ -24,9 +24,9 @@ $cfg['exclude_analysis_directory_list'] = array_merge(
 		'../../extensions/DataDump',
 		'../../extensions/Echo',
 		'../../extensions/GlobalUserPage',
-		'../../extensions/ImportDump',
 		'../../extensions/ManageWiki',
 		'../../extensions/MatomoAnalytics',
+		'../../extensions/RequestImport',
 	]
 );
 
