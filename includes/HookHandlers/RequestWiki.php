@@ -67,7 +67,7 @@ class RequestWiki implements
 				'type' => 'select',
 				'options' => [
 					'Personal (notes, own ideas, etc.)' => 'Personal (notes, own ideas, etc.)',
-					'Non-wiki community (Discord server, small group, etc.)' => 'Non-wiki community (Discord server, small group, etc.)'
+					'Non-wiki community (Discord server, small group, etc.)' => 'Non-wiki community (Discord server, small group, etc.)',
 					'Wiki community (existing)' => 'Wiki community (existing)',
 					'Professional organization (company, university, association, etc.)' => 'Professional organization (company, university, association, etc.)',
 					'Other' => 'Other',
