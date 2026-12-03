@@ -77,6 +77,8 @@
 	"miraheze-label-managewiki-mainpage-is-domain-root": "Naj glavna stran tega vikija uporablja korensko ime domene?",
 	"miraheze-label-managewiki-mediawiki-version": "Različica MediaWiki",
 	"miraheze-label-managewiki-primary-domain": "Primarna domena",
+	"miraheze-report": "Prijavi to stran",
+	"miraheze-reportpage": "m:Special:MyLanguage/Reporting wiki content",
 	"miraheze-requestfeatures": "Zaprosite za možnosti v vikiju",
 	"miraheze-requestwiki": "Zaprosite za viki",
 	"miraheze-sidebar-donate": "Donirajte",

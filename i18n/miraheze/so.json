@@ -82,6 +82,8 @@
 	"miraheze-label-managewiki-mainpage-is-domain-root": "Ka dhig bogga hore ee wiki-gan inuu isticmaalo xididka domain-ka?",
 	"miraheze-label-managewiki-mediawiki-version": "Nooca MediaWiki",
 	"miraheze-label-managewiki-primary-domain": "Domain-ka aasaasiga ah",
+	"miraheze-report": "Ka warbixi boggan",
+	"miraheze-reportpage": "m:Special:MyLanguage/Reporting wiki content",
 	"miraheze-requestfeatures": "Codso astaamo wiki-ga",
 	"miraheze-requestwiki": "Codso wiki",
 	"miraheze-sidebar-donate": "Ku deeq",
