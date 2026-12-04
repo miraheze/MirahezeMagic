@@ -151,9 +151,6 @@
 		"RequestImportImagesGetFiles": {
 			"handler": "RequestImport"
 		},
-		"RequestImportIsTargetEmpty": {
-			"handler": "RequestImport"
-		},
 		"RequestImportStatusUpdate": {
 			"handler": "RequestImport"
 		},
