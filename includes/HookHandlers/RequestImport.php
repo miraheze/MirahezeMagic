@@ -15,7 +15,6 @@ use Miraheze\RequestImport\ConfigNames;
 // use Miraheze\RequestImport\Hooks\RequestImportCreateNamespacesHook;
 use Miraheze\RequestImport\Hooks\RequestImportGetTargetStateHook;
 use Miraheze\RequestImport\Hooks\RequestImportImagesGetFilesHook;
-// use Miraheze\RequestImport\Hooks\RequestImportIsTargetEmptyHook;
 use Miraheze\RequestImport\Hooks\RequestImportStatusUpdateHook;
 use Miraheze\RequestImport\Hooks\RequestImportXmlGetFileHook;
 use Miraheze\RequestImport\Request\RequestManager;
@@ -40,7 +39,6 @@ class RequestImport implements
 	// RequestImportCreateNamespacesHook,
 	RequestImportGetTargetStateHook,
 	RequestImportImagesGetFilesHook,
-	// RequestImportIsTargetEmptyHook,
 	RequestImportStatusUpdateHook,
 	RequestImportXmlGetFileHook
 {
@@ -168,26 +166,6 @@ class RequestImport implements
 		}
 
 		$rights = array_values( array_unique( $rights ) );
-	}
-
-	/** @inheritDoc */
-	public function onRequestImportIsTargetEmpty( string $target, ?bool &$empty ): void {
-		$dbr = $this->connectionProvider->getReplicaDatabase( $target );
-
-		// A new wiki starts with a main page, and nothing else that the IDs could clash with.
-		$pages = (int)$dbr->newSelectQueryBuilder()
-			->select( 'COUNT(*)' )
-			->from( 'page' )
-			->caller( __METHOD__ )
-			->fetchField();
-
-		$revisions = (int)$dbr->newSelectQueryBuilder()
-			->select( 'COUNT(*)' )
-			->from( 'revision' )
-			->caller( __METHOD__ )
-			->fetchField();
-
-		$empty = $pages <= 1 && $revisions <= 1;
 	}
 
 	/** The address of the license that the content of a wiki is under, or null if it is not under one that has one. */
