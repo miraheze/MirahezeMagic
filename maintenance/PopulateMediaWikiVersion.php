@@ -4,6 +4,7 @@ namespace Miraheze\MirahezeMagic\Maintenance;
 
 use MediaWiki\MainConfigNames;
 use MediaWiki\Maintenance\Maintenance;
+use Miraheze\CreateWiki\Exceptions\MissingWikiError;
 
 class PopulateMediaWikiVersion extends Maintenance {
 
@@ -29,25 +30,30 @@ class PopulateMediaWikiVersion extends Maintenance {
 		$remoteWikiFactory = $this->getServiceContainer()->get( 'RemoteWikiFactory' );
 
 		foreach ( $dbnames as $dbname ) {
-			$remoteWiki = $remoteWikiFactory->newInstance( $dbname );
-			$remoteWiki->disableResetDatabaseLists();
+			try {
+				$remoteWiki = $remoteWikiFactory->newInstance( $dbname );
+				$remoteWiki->disableResetDatabaseLists();
 
-			$currentVersion = $remoteWiki->getExtraFieldData( 'mediawiki-version', default: null );
-			if ( $currentVersion === $oldVersion || $currentVersion === $newVersion ) {
+				$currentVersion = $remoteWiki->getExtraFieldData( 'mediawiki-version', default: null );
+				if ( $currentVersion === $oldVersion || $currentVersion === $newVersion ) {
+					continue;
+				}
+
+				if ( $this->hasOption( 'dry-run' ) ) {
+					$this->output( "Dry run: Would set mediawiki-version for $dbname to $oldVersion\n" );
+					continue;
+				}
+
+				$remoteWiki->setExtraFieldData(
+					'mediawiki-version', $oldVersion, default: null
+				);
+
+				$remoteWiki->commit();
+				$this->output( "Set mediawiki-version for $dbname to $oldVersion\n" );
+			} catch ( MissingWikiError ) {
+				$this->output( "$dbname does not exist.\n" );
 				continue;
 			}
-
-			if ( $this->hasOption( 'dry-run' ) ) {
-				$this->output( "Dry run: Would set mediawiki-version for $dbname to $oldVersion\n" );
-				continue;
-			}
-
-			$remoteWiki->setExtraFieldData(
-				'mediawiki-version', $oldVersion, default: null
-			);
-
-			$remoteWiki->commit();
-			$this->output( "Set mediawiki-version for $dbname to $oldVersion\n" );
 		}
 
 		$dataStore = $this->getServiceContainer()->get( 'CreateWikiDataStore' );
