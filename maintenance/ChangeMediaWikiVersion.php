@@ -24,11 +24,10 @@ namespace Miraheze\MirahezeMagic\Maintenance;
  * @version 2.0
  */
 
-use MediaWiki\MainConfigNames;
-use MediaWiki\Maintenance\Maintenance;
+use Miraheze\MirahezeMagic\Maintenance\Base\WikiSelectionMaintenance;
 use MirahezeFunctions;
 
-class ChangeMediaWikiVersion extends Maintenance {
+class ChangeMediaWikiVersion extends WikiSelectionMaintenance {
 
 	public function __construct() {
 		parent::__construct();
@@ -36,35 +35,11 @@ class ChangeMediaWikiVersion extends Maintenance {
 		$this->addDescription( 'Change the MediaWiki version for a specific wiki or a list of wikis from a text file.' );
 
 		$this->addOption( 'mwversion', 'Sets the wikis requested to a different MediaWiki version.', true, true );
-		$this->addOption( 'file', 'Path to file where the wikinames are stored. Must be one wikidb name per line. (Optional, falls back to current dbname)', false, true );
-		$this->addOption( 'regex', 'Uses a regular expression to select wikis starting with a specific pattern. Overrides the --file option.' );
 		$this->addOption( 'dry-run', 'Performs a dry run without making any changes to the wikis.' );
-
-		// All wikis
-		$this->addOption( 'all-wikis', 'Change MediaWiki version on all wikis.' );
-
-		// State options
-		$this->addOption( 'active', 'Only change MediaWiki version on active wikis.' );
-		$this->addOption( 'closed', 'Only change MediaWiki version on closed wikis.' );
-		$this->addOption( 'deleted', 'Only change MediaWiki version on deleted wikis.' );
-		$this->addOption( 'inactive', 'Only change MediaWiki version on inactive wikis.' );
 	}
 
 	public function execute() {
-		$dbnames = [];
-		if ( $this->hasOption( 'regex' ) ) {
-			$pattern = $this->getOption( 'regex' );
-			$dbnames = $this->getWikiDbNamesByRegex( $pattern );
-		} elseif ( $this->hasOption( 'file' ) ) {
-			$dbnames = file( $this->getOption( 'file' ), FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES );
-			if ( !$dbnames ) {
-				$this->fatalError( 'Unable to read file, exiting' );
-			}
-		} elseif ( $this->hasOption( 'all-wikis' ) || $this->hasOption( 'active' ) || $this->hasOption( 'closed' ) || $this->hasOption( 'deleted' ) || $this->hasOption( 'inactive' ) ) {
-			$dbnames = $this->getConfig()->get( MainConfigNames::LocalDatabases );
-		} else {
-			$dbnames[] = $this->getConfig()->get( MainConfigNames::DBname );
-		}
+		$dbnames = $this->getSelectedWikis();
 
 		$remoteWikiFactory = $this->getServiceContainer()->get( 'RemoteWikiFactory' );
 
@@ -73,22 +48,6 @@ class ChangeMediaWikiVersion extends Maintenance {
 			if ( is_dir( "/srv/mediawiki/$newVersion" ) ) {
 				$remoteWiki = $remoteWikiFactory->newInstance( $dbname );
 				$remoteWiki->disableResetDatabaseLists();
-				if ( $this->hasOption( 'active' ) && ( $remoteWiki->isClosed() || $remoteWiki->isDeleted() || $remoteWiki->isInactive() ) ) {
-					continue;
-				}
-
-				if ( $this->hasOption( 'closed' ) && !$remoteWiki->isClosed() ) {
-					continue;
-				}
-
-				if ( $this->hasOption( 'deleted' ) && !$remoteWiki->isDeleted() ) {
-					continue;
-				}
-
-				if ( $this->hasOption( 'inactive' ) && !$remoteWiki->isInactive() ) {
-					continue;
-				}
-
 				$oldVersion = MirahezeFunctions::getMediaWikiVersion( $dbname );
 				if ( $this->hasOption( 'dry-run' ) ) {
 					$this->output( "Dry run: Would upgrade $dbname from $oldVersion to $newVersion\n" );
@@ -106,19 +65,6 @@ class ChangeMediaWikiVersion extends Maintenance {
 
 		$dataStore = $this->getServiceContainer()->get( 'CreateWikiDataStore' );
 		$dataStore->resetDatabaseLists( isNewChanges: true );
-	}
-
-	private function getWikiDbNamesByRegex( string $pattern ): array {
-		$allDbNames = $this->getConfig()->get( MainConfigNames::LocalDatabases );
-
-		$matchingDbNames = [];
-		foreach ( $allDbNames as $dbName ) {
-			if ( preg_match( $pattern, $dbName ) ) {
-				$matchingDbNames[] = $dbName;
-			}
-		}
-
-		return $matchingDbNames;
 	}
 }
 
