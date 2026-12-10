@@ -22,6 +22,7 @@ use Psr\Log\LoggerInterface;
 use Redis;
 use Throwable;
 use Wikimedia\IPUtils;
+use Wikimedia\ObjectCache\WANObjectCache;
 use Wikimedia\Rdbms\DBConnRef;
 use Wikimedia\Rdbms\IConnectionProvider;
 
@@ -32,11 +33,19 @@ class CreateWiki implements
 	CreateWikiTablesHook
 {
 
+	/** The name tables that NameTableStore caches per wiki database. */
+	private const array NAME_TABLE_STORE_TABLES = [
+		'change_tag_def',
+		'content_models',
+		'slot_roles',
+	];
+
 	public function __construct(
 		private readonly IConnectionProvider $connectionProvider,
 		private readonly FormatterFactory $formatterFactory,
 		private readonly ModuleFactory $moduleFactory,
 		private readonly RepoGroup $repoGroup,
+		private readonly WANObjectCache $wanCache,
 		private readonly LoggerInterface $logger,
 		private readonly ServiceOptions $options
 	) {
@@ -47,13 +56,15 @@ class CreateWiki implements
 		IConnectionProvider $connectionProvider,
 		FormatterFactory $formatterFactory,
 		ModuleFactory $moduleFactory,
-		RepoGroup $repoGroup
+		RepoGroup $repoGroup,
+		WANObjectCache $wanCache
 	): self {
 		return new self(
 			$connectionProvider,
 			$formatterFactory,
 			$moduleFactory,
 			$repoGroup,
+			$wanCache,
 			LoggerFactory::getInstance( 'MirahezeMagic' ),
 			new ServiceOptions(
 				[
@@ -144,6 +155,7 @@ class CreateWiki implements
 				->execute();
 		}
 
+		$this->purgeNameTableCache( $dbname );
 		$this->removeRedisKey( "*$dbname*" );
 		$this->removeMemcachedKey( ".*$dbname.*" );
 	}
@@ -315,6 +327,7 @@ class CreateWiki implements
 			[ '--wiki', $newDbName ]
 		)->limits( $limits )->execute();
 
+		$this->purgeNameTableCache( $oldDbName );
 		$this->removeRedisKey( "*$oldDbName*" );
 		$this->removeMemcachedKey( ".*$oldDbName.*" );
 	}
@@ -356,6 +369,23 @@ class CreateWiki implements
 		$tables['cuci_wiki_map'] = 'ciwm_wiki';
 		$tables['localnames'] = 'ln_wiki';
 		$tables['localuser'] = 'lu_wiki';
+	}
+
+	/** Purges the NameTableStore caches for a wiki. */
+	private function purgeNameTableCache( string $dbname ): void {
+		// NameTableStore caches these tables by database name for a month, so a
+		// reset must not leave the old names behind. Memcached::getAllKeys() cannot
+		// be relied on for this because stats cachedump only returns the COLD LRU.
+		// (T16712)
+		foreach ( self::NAME_TABLE_STORE_TABLES as $table ) {
+			$key = $this->wanCache->makeGlobalKey( 'NameTableSqlStore', $table, $dbname );
+			if ( !$this->wanCache->delete( $key ) ) {
+				$this->logger->warning(
+					'Failed to purge the {table} name table cache for {dbname}',
+					[ 'table' => $table, 'dbname' => $dbname ]
+				);
+			}
+		}
 	}
 
 	private function removeRedisKey( string $key ): void {
