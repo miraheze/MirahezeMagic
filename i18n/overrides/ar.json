@@ -13,7 +13,7 @@
 	"miraheze-newsignuppage-loginform-tos": "لقد قرأت وفهمت ووافقت على [https://meta.miraheze.org/wiki/Terms_of_Use شروط الاستخدام] و[https://meta.miraheze.org/wiki/Privacy_Policy سياسة الخصوصية]",
 	"miraheze-newsignuppage-must-accept-tos": "يجب عليك قبول شروط الاستخدام حتى تتمكن من إنشاء حساب!",
 	"miraheze-oathauth-step1": "'''مهم! يُرجَى التأكد من قراءة <span class=\"plainlinks\">[https://meta.miraheze.org/wiki/OATHAuth OATHAuth]</span> قبل تمكين هذه الإضافة!'''<br/>الخطوة 1: تنزيل برنامج المصادقة الثنائية",
-	"miraheze-prefs-help-realname": "الاسم الحقيقي اختياري، إذا اخترت توفيره، فسيتم استخدامه لمنحك الإحالة إلى عملك، أيضا، باستخدام ويكي يستضيفه ميراهيز، فإنك توافق على <span class=\"plainlinks\">[https://meta.miraheze.org/wiki/Terms_of_Use شروط الاستخدام]</span> وتقبل <span class=\"plainlinks\">[https://meta.miraheze.org/wiki/Privacy_Policy سياسة الخصوصية]</span>",
+	"miraheze-prefs-help-realname": "الاسم الحقيقي اختياري. في حال تقديمه، سيظهر اسمك للعامة وسيُستخدم لنسب عملك إلى صاحبه. كما أن استخدامك لموقع ويكي مُستضاف على منصة ميراهيزي يُعدّ موافقة منك على <span class=\"plainlinks\">شروط الاستخدام [https://meta.miraheze.org/wiki/Special:MyLanguage/Terms_of_Use]</span> وقبولًا <span class=\"plainlinks\">لسياسة الخصوصية [https://meta.miraheze.org/wiki/Special:MyLanguage/Privacy_Policy]</span> .",
 	"miraheze-restriction-delete": "حذف",
 	"miraheze-restriction-protect": "حماية",
 	"miraheze-wikibase-sitelinks-miraheze": "ويكيات ميراهيزي"
