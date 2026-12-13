@@ -136,8 +136,9 @@ class RenameDatabase extends Maintenance {
 			$this->fatalError( "ERROR: Cannot rename $oldDatabaseName to $newDatabaseName because it ends in an invalid suffix." );
 		}
 
-		if ( !ctype_alnum( $newDatabaseName ) ) {
-			$this->fatalError( "ERROR: Cannot rename $oldDatabaseName to $newDatabaseName because it contains non-alphanumeric characters." );
+		$validator = $this->getServiceContainer()->get( 'CreateWikiValidator' );
+		if ( !$validator->isValidDatabaseName( $newDatabaseName ) ) {
+			$this->fatalError( "ERROR: Cannot rename $oldDatabaseName to $newDatabaseName because it contains characters other than a-z, 0-9 and single underscores." );
 		}
 	}
 
