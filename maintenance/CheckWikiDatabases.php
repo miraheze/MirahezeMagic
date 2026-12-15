@@ -152,7 +152,7 @@ class CheckWikiDatabases extends Maintenance {
 			'virtual-createwiki' => [
 				'cw_wikis' => 'wiki_dbname',
 			],
-			$this->getConfig()->get( 'EchoSharedTrackingDB' ) => [
+			'virtual-echo-shared' => [
 				'echo_unread_wikis' => 'euw_wiki',
 			],
 			'virtual-globalblocking' => [
