@@ -326,6 +326,9 @@ class CreateWiki implements
 		)->limits( $limits )->execute();
 
 		$this->purgeWikiCaches( $oldDbName );
+
+		// A previous wiki may have used the destination database name.
+		$this->purgeNameTableCache( $newDbName );
 	}
 
 	/** @inheritDoc */
