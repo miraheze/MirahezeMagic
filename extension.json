@@ -17,7 +17,7 @@
 	"license-name": "GPL-3.0-or-later",
 	"type": "other",
 	"requires": {
-		"MediaWiki": ">= 1.46.0"
+		"MediaWiki": ">= 1.47.0"
 	},
 	"MessagesDirs": {
 		"MirahezeMagic": [
@@ -35,9 +35,6 @@
 	},
 	"ExtensionFunctions": [
 		"Miraheze\\MirahezeMagic\\HookHandlers\\NoFollow::registerHooks"
-	],
-	"DatabaseVirtualDomains": [
-		"virtual-echo-shared"
 	],
 	"LogActionsHandlers": {
 		"vanishuser/*": "MediaWiki\\Logging\\LogFormatter"
