@@ -155,9 +155,7 @@ class CreateWiki implements
 				->execute();
 		}
 
-		$this->purgeNameTableCache( $dbname );
-		$this->removeRedisKey( "*$dbname*" );
-		$this->removeMemcachedKey( ".*$dbname.*" );
+		$this->purgeWikiCaches( $dbname );
 	}
 
 	/**
@@ -327,9 +325,7 @@ class CreateWiki implements
 			[ '--wiki', $newDbName ]
 		)->limits( $limits )->execute();
 
-		$this->purgeNameTableCache( $oldDbName );
-		$this->removeRedisKey( "*$oldDbName*" );
-		$this->removeMemcachedKey( ".*$oldDbName.*" );
+		$this->purgeWikiCaches( $oldDbName );
 	}
 
 	/** @inheritDoc */
@@ -369,6 +365,14 @@ class CreateWiki implements
 		$tables['cuci_wiki_map'] = 'ciwm_wiki';
 		$tables['localnames'] = 'ln_wiki';
 		$tables['localuser'] = 'lu_wiki';
+	}
+
+	private function purgeWikiCaches( string $dbname ): void {
+		$this->removeRedisKey( "*$dbname*" );
+		$this->removeMemcachedKey( ".*$dbname.*" );
+
+		// Purge last so the Memcached sweep cannot remove WANObjectCache's tombstones.
+		$this->purgeNameTableCache( $dbname );
 	}
 
 	/** Purges the NameTableStore caches for a wiki. */
