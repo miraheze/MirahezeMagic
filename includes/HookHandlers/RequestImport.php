@@ -20,6 +20,7 @@ use Miraheze\RequestImport\Hooks\RequestImportXmlGetFileHook;
 use Miraheze\RequestImport\Request\RequestManager;
 use Miraheze\RequestImport\Request\RequestStatus;
 use Miraheze\RequestImport\Request\RequestType;
+use RuntimeException;
 use Throwable;
 use Wikimedia\Rdbms\IConnectionProvider;
 use function array_filter;
@@ -32,7 +33,10 @@ use function explode;
 use function in_array;
 use function is_array;
 use function is_string;
+use function mb_substr;
 use function str_replace;
+use function strlen;
+use function trim;
 use const CONTENT_MODEL_WIKITEXT;
 
 class RequestImport implements
@@ -58,6 +62,9 @@ class RequestImport implements
 	];
 
 	private const array LIMITS = [ 'memory' => 0, 'filesize' => 0, 'time' => 0, 'walltime' => 0 ];
+
+	/** In bytes, with room left for the rest of the command. */
+	private const int MAX_NAMES_LENGTH = 100000;
 
 	public function __construct(
 		private readonly DataStoreFactory $dataStoreFactory,
@@ -187,7 +194,7 @@ class RequestImport implements
 		$authArguments = $this->getAuthArguments();
 		$prefix = $requestManager->getSplitFilePath() . '/';
 
-		$objects = [ '--prefix', $prefix, '--remove-prefix' ];
+		$batches = [ [ '--prefix', $prefix, '--remove-prefix' ] ];
 		if ( $limit > 0 ) {
 			$list = Shell::command( 'swift', 'list', $container, '--prefix', $prefix, ...$authArguments )
 				->limits( self::LIMITS )
@@ -195,21 +202,47 @@ class RequestImport implements
 				->execute();
 
 			$all = array_values( array_filter( explode( "\n", $list->getStdout() ) ) );
-			$names = array_slice( $all, $offset, $limit );
-			if ( !$names ) {
-				return;
-			}
-
-			$objects = $names;
+			$batches = $this->getBatches( array_slice( $all, $offset, $limit ) );
 		}
 
-		Shell::command(
-			'swift', 'download',
-			$container,
-			...[ ...$objects, '-D', $directory, ...$authArguments ]
-		)->limits( self::LIMITS )
-			->disableSandbox()
-			->execute();
+		foreach ( $batches as $objects ) {
+			$result = Shell::command(
+				'swift', 'download',
+				$container,
+				...[ ...$objects, '-D', $directory, ...$authArguments ]
+			)->limits( self::LIMITS )
+				->disableSandbox()
+				->execute();
+
+			if ( $result->getExitCode() !== 0 ) {
+				throw new RuntimeException(
+					'swift download failed: ' . mb_substr( trim( (string)$result->getStderr() ), -1000 )
+				);
+			}
+		}
+	}
+
+	/**
+	 * @param string[] $names
+	 * @return string[][]
+	 */
+	private function getBatches( array $names ): array {
+		$batches = [];
+		$index = 0;
+		$length = 0;
+
+		foreach ( $names as $name ) {
+			$size = strlen( Shell::escape( $name ) ) + 1;
+			if ( $length + $size > self::MAX_NAMES_LENGTH ) {
+				$index++;
+				$length = 0;
+			}
+
+			$batches[$index][] = $name;
+			$length += $size;
+		}
+
+		return $batches;
 	}
 
 	/**
