@@ -3,22 +3,28 @@
 namespace Miraheze\MirahezeMagic;
 
 use MediaWiki\FileRepo\ForeignAPIRepo;
+use MediaWiki\Json\FormatJson;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\WikiMap\WikiMap;
 use RuntimeException;
+use Wikimedia\ObjectCache\WANObjectCache;
 use function array_filter;
 use function array_values;
 use function count;
 use function is_array;
 use function is_object;
+use function is_string;
 use function ksort;
 use function microtime;
+use function min;
 use function mt_rand;
+use function sha1;
 use function str_starts_with;
 use function strlen;
 use function substr;
 use function time;
+use function wfAppendQuery;
 use const MW_VERSION;
 
 class ForeignAPIRepoWithFixedUA extends ForeignAPIRepo {
@@ -28,6 +34,8 @@ class ForeignAPIRepoWithFixedUA extends ForeignAPIRepo {
 	private const int FAILURE_WINDOW = 30;
 	private const int FAILURE_THRESHOLD = 5;
 	private const int BREAKER_OPEN_TIME = 60;
+	private const int STALE_REFRESH_TTL = 60;
+	private const int MISSING_CACHE_TTL = 300;
 	private const int LOG_SAMPLE_RATE = 100;
 
 	private ?string $apiBase;
@@ -51,13 +59,64 @@ class ForeignAPIRepoWithFixedUA extends ForeignAPIRepo {
 	/**
 	 * @inheritDoc
 	 */
-	public function fetchImageQuery( $query ) {
-		if ( !isset( $query['uselang'] ) ) {
-			$query['uselang'] = 'en';
+	public function httpGetCached( $attribute, $query, $cacheTTL = 3600 ) {
+		// Normalize after parent::fetchImageQuery() merges defaults so cache keys do not split.
+		$query['uselang'] = 'en';
+		ksort( $query );
+
+		if ( $this->apiBase ) {
+			$url = wfAppendQuery( $this->apiBase, $query );
+		} else {
+			$url = $this->makeUrl( $query, 'api' );
 		}
 
-		ksort( $query );
-		return parent::fetchImageQuery( $query );
+		if ( !$url ) {
+			return null;
+		}
+
+		$expectJson = ( $query['format'] ?? null ) === 'json';
+		$isImageInfo = $attribute === 'Metadata' && ( $query['prop'] ?? null ) === 'imageinfo';
+
+		$result = $this->wanCache->getWithSetCallback(
+			$this->wanCache->makeGlobalKey( "filerepo-$attribute", sha1( $url ) ),
+			$cacheTTL,
+			function ( mixed $oldValue, int &$ttl ) use ( $url, $cacheTTL, $expectJson, $isImageInfo ): string|false {
+				$mtime = false;
+				$html = $this->httpGet( $url, 'default', [], $mtime );
+				$decoded = ( $expectJson && $html !== false ) ? $this->decodeValidApiResponse( $html ) : null;
+				$isBad = $html === false || ( $expectJson && $decoded === null );
+
+				if ( $isBad ) {
+					if ( is_string( $oldValue ) && ( !$expectJson || $this->decodeValidApiResponse( $oldValue ) !== null ) ) {
+						// Serve stale good metadata briefly instead of rendering red links during transient outages.
+						$ttl = min( $cacheTTL, self::STALE_REFRESH_TTL );
+						return $oldValue;
+					}
+
+					// Do not poison global WANObjectCache for 4 hours on transport, proxy, or API errors.
+					$ttl = WANObjectCache::TTL_UNCACHEABLE;
+					return false;
+				}
+
+				if ( $isImageInfo && $decoded !== null && !$this->getImageInfo( $decoded ) ) {
+					$ttl = min( $cacheTTL, self::MISSING_CACHE_TTL );
+				}
+
+				return $html;
+			},
+			[
+				'pcGroup' => 'http-get:3',
+				'pcTTL' => WANObjectCache::TTL_PROC_LONG,
+				'staleTTL' => WANObjectCache::TTL_DAY,
+			]
+		);
+
+		return is_string( $result ) ? $result : null;
+	}
+
+	private function decodeValidApiResponse( string $body ): ?array {
+		$decoded = FormatJson::decode( $body, true );
+		return is_array( $decoded ) && !isset( $decoded['error'] ) ? $decoded : null;
 	}
 
 	/**
