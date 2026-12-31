@@ -26,15 +26,24 @@ namespace Miraheze\MirahezeMagic\Maintenance;
 
 use MediaWiki\Maintenance\Maintenance;
 use Miraheze\CreateWiki\ConfigNames;
+use Miraheze\CreateWiki\Redirects\RedirectType;
+use Miraheze\CreateWiki\Services\RedirectManager;
 use RuntimeException;
+use stdClass;
 use Throwable;
 use Wikimedia\Rdbms\DBConnRef;
+use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\ILoadBalancer;
 
 class RenameDatabase extends Maintenance {
 
+	/** @var array<string, string[]> The tables that were moved for each old database. */
 	private array $tablesMoved = [];
 	private bool $hasCargoDB = false;
+	private bool $wikiRenameStarted = false;
+	private ?int $redirectDays = null;
+	private string $performer = '';
+	private ?stdClass $replacedRedirect = null;
 
 	public function __construct() {
 		parent::__construct();
@@ -45,16 +54,24 @@ class RenameDatabase extends Maintenance {
 		$this->addOption( 'new', 'The new name for the database.', true, true );
 
 		$this->addOption( 'user',
-			'Username or reference name of the person running this script. ' .
-			'Will be used in tracking and notification internally.',
+			'Username of the person running this script. ' .
+			'Will be used in the log and notification.',
 		true, true );
+
+		$this->addOption( 'redirect-days',
+			'How many days the old name redirects to the new one. ' .
+			'Defaults to $wgCreateWikiRenameRedirectDays.',
+		false, true );
+		$this->addOption( 'no-redirect', 'Do not leave a redirect from the old name.' );
 
 		$this->requireExtension( 'CreateWiki' );
 	}
 
 	public function execute(): void {
 		[ $oldDatabaseName, $newDatabaseName, $dryRun ] = $this->parseAndValidateOptions();
+		$this->performer = $this->getPerformer();
 		$this->validateSuffixAndAlnum( $oldDatabaseName, $newDatabaseName );
+		$this->validateRedirects( $oldDatabaseName, $newDatabaseName );
 
 		if ( $dryRun ) {
 			$this->output( "Dry run mode enabled. No changes will be made. Use --rename to actually perform the rename.\n" );
@@ -68,51 +85,67 @@ class RenameDatabase extends Maintenance {
 		[ $cluster, $dbw ] = $this->getClusterAndDbw( $oldDatabaseName );
 		$this->verifyDatabaseExistence( $dbw, $oldDatabaseName, $newDatabaseName, $cluster );
 
-		$dbCollation = $this->getConfig()->get( ConfigNames::Collation );
-		$oldDatabaseQuotes = $dbw->addIdentifierQuotes( $oldDatabaseName );
-		$newDatabaseQuotes = $dbw->addIdentifierQuotes( $newDatabaseName );
+		// The old and new names of every database to move. Cargo always uses the
+		// name of the wiki database so it has to be renamed together with it.
+		$databases = [ $oldDatabaseName => $newDatabaseName ];
+		$collations = [ $oldDatabaseName => $this->getConfig()->get( ConfigNames::Collation ) ];
+		if ( $this->hasCargoDB ) {
+			$databases["{$oldDatabaseName}cargo"] = "{$newDatabaseName}cargo";
+			$collations["{$oldDatabaseName}cargo"] = $this->getDatabaseCollation( $dbw, "{$oldDatabaseName}cargo" );
+		}
 
 		try {
-			$this->createNewDatabase( $dbw, $newDatabaseQuotes, $dbCollation, $dryRun );
-			$this->moveTables( $dbw, $oldDatabaseQuotes, $newDatabaseQuotes, $oldDatabaseName, $dryRun );
+			foreach ( $databases as $old => $new ) {
+				$this->createNewDatabase( $dbw, $new, $collations[$old], $dryRun );
+				$this->moveTables( $dbw, $old, $new, $dryRun );
+			}
 
 			if ( !$dryRun ) {
-				$this->performWikiRename( $oldDatabaseName, $newDatabaseName );
+				$this->performWikiRename( $oldDatabaseName, $newDatabaseName, $this->redirectDays );
 				$this->sendNotification( $oldDatabaseName, $newDatabaseName );
 			}
 		} catch ( Throwable $t ) {
 			$errorMessage = $t->getMessage();
 			$this->output( "Error occurred: $errorMessage\nAttempting rollback...\n" );
-			$this->rollbackTables(
-				$dbw, $oldDatabaseQuotes, $newDatabaseQuotes,
-				$oldDatabaseName, $newDatabaseName,
-				$errorMessage, $dryRun
-			);
-			if ( !$dryRun ) {
-				try {
-					$this->performWikiRename( $newDatabaseName, $oldDatabaseName );
-				} catch ( Throwable $t ) {
-					$this->output( "Rollback for CreateWiki rename failed: {$t->getMessage()}\n" );
-				}
+			$this->rollbackTables( $dbw, $databases, $errorMessage, $dryRun );
+			if ( $this->wikiRenameStarted ) {
+				$this->rollbackWikiRename( $oldDatabaseName, $newDatabaseName );
 			}
 			$this->fatalError( "Error during rename: $errorMessage" );
 		}
 
 		if ( $dryRun ) {
-			$this->output( "DRY RUN: Database rename simulation complete on cluster $cluster.\n" );
-
-			if ( $this->hasCargoDB ) {
-				$this->output( "Found Cargo database: {$oldDatabaseName}cargo. It will not be renamed; you may need to rename it manually.\n" );
+			foreach ( $databases as $old => $_ ) {
+				$this->output( "DRY RUN: Would drop $old if it is empty after moving all tables.\n" );
 			}
 
+			$this->output( "DRY RUN: Database rename simulation complete on cluster $cluster.\n" );
 			return;
 		}
 
-		$this->output( "Database renamed successfully on cluster $cluster.\n" );
-
-		if ( $this->hasCargoDB ) {
-			$this->output( "Found Cargo database: {$oldDatabaseName}cargo. It was not renamed; you may need to rename it manually.\n" );
+		// Rolling back needs the old databases so only drop them once everything else worked.
+		foreach ( $databases as $old => $_ ) {
+			$this->dropDatabaseIfEmpty( $dbw, $old );
 		}
+
+		$this->output( "Database renamed successfully on cluster $cluster.\n" );
+	}
+
+	private function getPerformer(): string {
+		$databaseUtils = $this->getServiceContainer()->get( 'CreateWikiDatabaseUtils' );
+
+		// The log is on the central wiki and needs the ID the user has there.
+		if ( !$databaseUtils->isCurrentWikiCentral() ) {
+			$this->fatalError( 'This script has to be run on ' . $databaseUtils->getCentralWikiID() . '.' );
+		}
+
+		$name = $this->getOption( 'user', '' );
+		$user = $this->getServiceContainer()->getUserFactory()->newFromName( $name );
+		if ( !$user || !$user->isRegistered() ) {
+			$this->fatalError( "--user has to be an existing account but '$name' is not." );
+		}
+
+		return $user->getName();
 	}
 
 	private function parseAndValidateOptions(): array {
@@ -123,6 +156,13 @@ class RenameDatabase extends Maintenance {
 		if ( !$oldDatabaseName || !$newDatabaseName ) {
 			$this->fatalError( 'Both old and new database names are required.' );
 		}
+
+		$redirectDays = $this->hasOption( 'no-redirect' ) ? '0' : $this->getOption( 'redirect-days' );
+		if ( $redirectDays !== null && !ctype_digit( $redirectDays ) ) {
+			$this->fatalError( '--redirect-days must be a whole number.' );
+		}
+
+		$this->redirectDays = $redirectDays === null ? null : (int)$redirectDays;
 
 		return [ $oldDatabaseName, $newDatabaseName, $dryRun ];
 	}
@@ -142,17 +182,80 @@ class RenameDatabase extends Maintenance {
 		}
 	}
 
-	private function performWikiRename(
+	private function validateRedirects(
 		string $oldDatabaseName,
 		string $newDatabaseName
 	): void {
+		$redirectManager = $this->getRedirectManager();
+
+		// CreateWiki checks this as well but by then all tables were already moved.
+		$isReserved = $redirectManager->isReserved(
+			dbname: $newDatabaseName,
+			ignoreTarget: $oldDatabaseName,
+			flags: IDBAccessObject::READ_LATEST
+		);
+
+		if ( $isReserved ) {
+			$this->fatalError( "ERROR: Cannot rename $oldDatabaseName to $newDatabaseName because that name, or a similar one, redirects to another wiki." );
+		}
+
+		// This is gone after the rename if the wiki goes back to an old name.
+		$this->replacedRedirect = $redirectManager->get( $newDatabaseName, IDBAccessObject::READ_LATEST );
+
+		$days = $this->redirectDays ?? (int)$this->getConfig()->get( ConfigNames::RenameRedirectDays );
+		$this->output( $days > 0 ?
+			"$oldDatabaseName will redirect to $newDatabaseName for $days days.\n" :
+			"$oldDatabaseName will not redirect to $newDatabaseName.\n"
+		);
+	}
+
+	private function performWikiRename(
+		string $oldDatabaseName,
+		string $newDatabaseName,
+		?int $redirectDays
+	): void {
 		$wikiManagerFactory = $this->getServiceContainer()->get( 'WikiManagerFactory' );
 		$wikiManager = $wikiManagerFactory->newInstance( $oldDatabaseName );
-		$rename = $wikiManager->rename( $newDatabaseName );
+
+		$this->wikiRenameStarted = true;
+		$rename = $wikiManager->rename(
+			newDatabaseName: $newDatabaseName,
+			redirectDays: $redirectDays,
+			performer: $this->performer
+		);
 
 		if ( $rename ) {
 			throw new RuntimeException( $rename );
 		}
+	}
+
+	private function rollbackWikiRename(
+		string $oldDatabaseName,
+		string $newDatabaseName
+	): void {
+		try {
+			$this->performWikiRename( $newDatabaseName, $oldDatabaseName, redirectDays: 0 );
+
+			$redirect = $this->replacedRedirect;
+			if ( $redirect ) {
+				$expiry = $redirect->cr_expiry;
+				$this->getRedirectManager()->add(
+					source: $newDatabaseName,
+					target: $oldDatabaseName,
+					type: RedirectType::from( $redirect->cr_type ),
+					days: $expiry === null ? null :
+						max( 1, (int)ceil( ( (int)wfTimestamp( TS_UNIX, $expiry ) - time() ) / 86400 ) ),
+					performer: $redirect->cr_performer,
+					reason: (string)$redirect->cr_reason
+				);
+			}
+		} catch ( Throwable $t ) {
+			$this->output( "Rollback for CreateWiki rename failed: {$t->getMessage()}\n" );
+		}
+	}
+
+	private function getRedirectManager(): RedirectManager {
+		return $this->getServiceContainer()->get( 'CreateWikiRedirectManager' );
 	}
 
 	private function getClusterAndDbw( string $oldDatabaseName ): array {
@@ -183,43 +286,65 @@ class RenameDatabase extends Maintenance {
 		string $newDatabaseName,
 		string $cluster
 	): void {
-		$oldDbExists = $dbw->newSelectQueryBuilder()
-			->from( 'information_schema.SCHEMATA' )
-			->field( 'SCHEMA_NAME' )
-			->where( [ 'SCHEMA_NAME' => $oldDatabaseName ] )
-			->caller( __METHOD__ )
-			->fetchField();
-
-		if ( !$oldDbExists ) {
+		if ( !$this->databaseExists( $dbw, $oldDatabaseName ) ) {
 			$this->fatalError( "Database $oldDatabaseName does not exist on cluster $cluster." );
 		}
 
-		$newDbExists = $dbw->newSelectQueryBuilder()
-			->from( 'information_schema.SCHEMATA' )
-			->field( 'SCHEMA_NAME' )
-			->where( [ 'SCHEMA_NAME' => $newDatabaseName ] )
-			->caller( __METHOD__ )
-			->fetchField();
-
-		if ( $newDbExists ) {
+		if ( $this->databaseExists( $dbw, $newDatabaseName ) ) {
 			$this->fatalError( "Database $newDatabaseName already exists on cluster $cluster." );
 		}
 
-		// Check for cargo database
-		$this->hasCargoDB = (bool)$dbw->newSelectQueryBuilder()
+		$this->hasCargoDB = $this->databaseExists( $dbw, "{$oldDatabaseName}cargo" );
+		if ( $this->hasCargoDB && $this->databaseExists( $dbw, "{$newDatabaseName}cargo" ) ) {
+			$this->fatalError( "Database {$newDatabaseName}cargo already exists on cluster $cluster." );
+		}
+	}
+
+	private function databaseExists( DBConnRef $dbw, string $databaseName ): bool {
+		return (bool)$dbw->newSelectQueryBuilder()
 			->from( 'information_schema.SCHEMATA' )
 			->field( 'SCHEMA_NAME' )
-			->where( [ 'SCHEMA_NAME' => $oldDatabaseName . 'cargo' ] )
+			->where( [ 'SCHEMA_NAME' => $databaseName ] )
 			->caller( __METHOD__ )
 			->fetchField();
 	}
 
+	/**
+	 * CreateCargoDB uses the default of the server and not $wgCreateWikiCollation. Tables
+	 * Cargo creates later have to match the existing ones or joining them can fail.
+	 */
+	private function getDatabaseCollation( DBConnRef $dbw, string $databaseName ): string {
+		$row = $dbw->newSelectQueryBuilder()
+			->from( 'information_schema.SCHEMATA' )
+			->fields( [ 'charset' => 'DEFAULT_CHARACTER_SET_NAME', 'collation' => 'DEFAULT_COLLATION_NAME' ] )
+			->where( [ 'SCHEMA_NAME' => $databaseName ] )
+			->caller( __METHOD__ )
+			->fetchRow();
+
+		if ( !$row ) {
+			$this->fatalError( "Could not find the collation of $databaseName." );
+		}
+
+		return 'DEFAULT CHARACTER SET ' . $dbw->addQuotes( $row->charset ) .
+			' COLLATE ' . $dbw->addQuotes( $row->collation );
+	}
+
+	private function getTables( DBConnRef $dbw, string $databaseName ): array {
+		return $dbw->newSelectQueryBuilder()
+			->select( 'TABLE_NAME' )
+			->from( 'information_schema.TABLES' )
+			->where( [ 'TABLE_SCHEMA' => $databaseName ] )
+			->caller( __METHOD__ )
+			->fetchFieldValues();
+	}
+
 	private function createNewDatabase(
 		DBConnRef $dbw,
-		string $newDatabaseQuotes,
+		string $newDatabaseName,
 		string $dbCollation,
 		bool $dryRun
 	): void {
+		$newDatabaseQuotes = $dbw->addIdentifierQuotes( $newDatabaseName );
 		if ( $dryRun ) {
 			$this->output( "DRY RUN: Would execute query: CREATE DATABASE {$newDatabaseQuotes} {$dbCollation};\n" );
 		} else {
@@ -229,29 +354,40 @@ class RenameDatabase extends Maintenance {
 
 	private function moveTables(
 		DBConnRef $dbw,
-		string $oldDatabaseQuotes,
-		string $newDatabaseQuotes,
 		string $oldDatabaseName,
+		string $newDatabaseName,
 		bool $dryRun
 	): void {
-		$this->tablesMoved = [];
-		$tableNames = $dbw->newSelectQueryBuilder()
-			->select( 'TABLE_NAME' )
-			->from( 'information_schema.TABLES' )
-			->where( [ 'TABLE_SCHEMA' => $oldDatabaseName ] )
-			->caller( __METHOD__ )
-			->fetchFieldValues();
+		$oldDatabaseQuotes = $dbw->addIdentifierQuotes( $oldDatabaseName );
+		$newDatabaseQuotes = $dbw->addIdentifierQuotes( $newDatabaseName );
 
-		foreach ( $tableNames as $tableName ) {
+		$this->tablesMoved[$oldDatabaseName] = [];
+		foreach ( $this->getTables( $dbw, $oldDatabaseName ) as $tableName ) {
 			$tableQuotes = $dbw->addIdentifierQuotes( $tableName );
 			if ( $dryRun ) {
 				$this->output( "DRY RUN: Would execute query: RENAME TABLE {$oldDatabaseQuotes}.{$tableQuotes} TO {$newDatabaseQuotes}.{$tableQuotes};\n" );
-				$this->tablesMoved[] = $tableName;
 			} else {
 				$this->output( "Moving table $tableName to $newDatabaseQuotes...\n" );
 				$dbw->query( "RENAME TABLE {$oldDatabaseQuotes}.{$tableQuotes} TO {$newDatabaseQuotes}.{$tableQuotes};", __METHOD__ );
-				$this->tablesMoved[] = $tableName;
 			}
+
+			$this->tablesMoved[$oldDatabaseName][] = $tableName;
+		}
+	}
+
+	private function dropDatabaseIfEmpty( DBConnRef $dbw, string $databaseName ): void {
+		try {
+			$tables = $this->getTables( $dbw, $databaseName );
+			if ( $tables ) {
+				$this->output( "Did not drop $databaseName because it still has: " . implode( ', ', $tables ) . "\n" );
+				return;
+			}
+
+			$databaseQuotes = $dbw->addIdentifierQuotes( $databaseName );
+			$dbw->query( "DROP DATABASE {$databaseQuotes};", __METHOD__ );
+			$this->output( "Dropped empty database $databaseName.\n" );
+		} catch ( Throwable $t ) {
+			$this->output( "Could not drop $databaseName: {$t->getMessage()}\n" );
 		}
 	}
 
@@ -259,9 +395,8 @@ class RenameDatabase extends Maintenance {
 		string $oldDatabaseName,
 		string $newDatabaseName
 	): void {
-		$user = str_replace( '_', ' ', $this->getOption( 'user' ) );
 		$message = "Hello!\nThis is an automatic notification from CreateWiki notifying you that " .
-			"just now $user has renamed the following wiki from CreateWiki and " .
+			"just now {$this->performer} has renamed the following wiki from CreateWiki and " .
 			"associated extensions - From $oldDatabaseName to $newDatabaseName.";
 
 		$notificationData = [
@@ -279,28 +414,31 @@ class RenameDatabase extends Maintenance {
 
 	private function rollbackTables(
 		DBConnRef $dbw,
-		string $oldDatabaseQuotes,
-		string $newDatabaseQuotes,
-		string $oldDatabaseName,
-		string $newDatabaseName,
+		array $databases,
 		string $errorMessage,
 		bool $dryRun
 	): void {
 		try {
-			foreach ( $this->tablesMoved as $tableName ) {
-				$tableQuotes = $dbw->addIdentifierQuotes( $tableName );
-				if ( $dryRun ) {
-					$this->output( "DRY RUN: Would rollback table $tableName to $oldDatabaseName...\n" );
-				} else {
-					$this->output( "Rolling back table $tableName to $oldDatabaseName...\n" );
-					$dbw->query( "RENAME TABLE {$newDatabaseQuotes}.{$tableQuotes} TO {$oldDatabaseQuotes}.{$tableQuotes};", __METHOD__ );
+			foreach ( $databases as $oldDatabaseName => $newDatabaseName ) {
+				$oldDatabaseQuotes = $dbw->addIdentifierQuotes( $oldDatabaseName );
+				$newDatabaseQuotes = $dbw->addIdentifierQuotes( $newDatabaseName );
+
+				foreach ( $this->tablesMoved[$oldDatabaseName] ?? [] as $tableName ) {
+					$tableQuotes = $dbw->addIdentifierQuotes( $tableName );
+					if ( $dryRun ) {
+						$this->output( "DRY RUN: Would rollback table $tableName to $oldDatabaseName...\n" );
+					} else {
+						$this->output( "Rolling back table $tableName to $oldDatabaseName...\n" );
+						$dbw->query( "RENAME TABLE {$newDatabaseQuotes}.{$tableQuotes} TO {$oldDatabaseQuotes}.{$tableQuotes};", __METHOD__ );
+					}
 				}
 			}
 
+			$newDatabaseNames = implode( ' and ', $databases );
 			if ( $dryRun ) {
-				$this->output( "DRY RUN: Rollback simulation complete. You may need to DROP $newDatabaseName in order to try this again.\n" );
+				$this->output( "DRY RUN: Rollback simulation complete. You may need to DROP $newDatabaseNames in order to try this again.\n" );
 			} else {
-				$this->output( "Rollback successful. You may need to DROP $newDatabaseName in order to try this again.\n" );
+				$this->output( "Rollback successful. You may need to DROP $newDatabaseNames in order to try this again.\n" );
 			}
 		} catch ( Throwable $t ) {
 			$this->output( "Rollback failed: {$t->getMessage()}\n" );
