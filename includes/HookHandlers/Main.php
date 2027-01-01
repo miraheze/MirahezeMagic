@@ -150,6 +150,7 @@ class Main implements
 			'vector-night-mode-issue-reporting-notice-url',
 			'webauthn-module-description',
 			'wikibase-sitelinks-miraheze',
+			'wikiredirects-help-source',
 		];
 
 		$languageCode = $this->options->get( MainConfigNames::LanguageCode );
