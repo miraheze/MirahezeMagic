@@ -26,6 +26,7 @@ namespace Miraheze\MirahezeMagic\Maintenance;
 
 use MediaWiki\Maintenance\Maintenance;
 use Miraheze\CreateWiki\ConfigNames;
+use Miraheze\CreateWiki\Exceptions\MissingWikiError;
 use Miraheze\CreateWiki\Redirects\RedirectType;
 use Miraheze\CreateWiki\Services\RedirectManager;
 use RuntimeException;
@@ -43,6 +44,7 @@ class RenameDatabase extends Maintenance {
 	private bool $wikiRenameStarted = false;
 	private ?int $redirectDays = null;
 	private string $performer = '';
+	private string $redirectDomain = '';
 	private ?stdClass $replacedRedirect = null;
 
 	public function __construct() {
@@ -101,7 +103,9 @@ class RenameDatabase extends Maintenance {
 			}
 
 			if ( !$dryRun ) {
-				$this->performWikiRename( $oldDatabaseName, $newDatabaseName, $this->redirectDays );
+				$this->performWikiRename(
+					$oldDatabaseName, $newDatabaseName, $this->redirectDays, $this->performer
+				);
 				$this->sendNotification( $oldDatabaseName, $newDatabaseName );
 			}
 		} catch ( Throwable $t ) {
@@ -187,6 +191,7 @@ class RenameDatabase extends Maintenance {
 		string $newDatabaseName
 	): void {
 		$redirectManager = $this->getRedirectManager();
+		$this->redirectDomain = $this->getPrimaryDomain( $oldDatabaseName );
 
 		// CreateWiki checks this as well but by then all tables were already moved.
 		$isReserved = $redirectManager->isReserved(
@@ -203,16 +208,36 @@ class RenameDatabase extends Maintenance {
 		$this->replacedRedirect = $redirectManager->get( $newDatabaseName, IDBAccessObject::READ_LATEST );
 
 		$days = $this->redirectDays ?? (int)$this->getConfig()->get( ConfigNames::RenameRedirectDays );
-		$this->output( $days > 0 ?
-			"$oldDatabaseName will redirect to $newDatabaseName for $days days.\n" :
-			"$oldDatabaseName will not redirect to $newDatabaseName.\n"
-		);
+		if ( $days === 0 ) {
+			$this->output( "$oldDatabaseName will not redirect to $newDatabaseName.\n" );
+			return;
+		}
+
+		if ( !in_array( $this->redirectDomain, $redirectManager->getDomains(), true ) ) {
+			$this->fatalError( "ERROR: Redirects can not use {$this->redirectDomain}, which is the primary domain of $oldDatabaseName." );
+		}
+
+		$hostname = $redirectManager->getHostname( $oldDatabaseName, $this->redirectDomain );
+		$this->output( "$hostname will redirect to $newDatabaseName for $days days.\n" );
+	}
+
+	private function getPrimaryDomain( string $databaseName ): string {
+		$defaultDomain = $this->getConfig()->get( ConfigNames::Subdomain );
+
+		try {
+			$remoteWiki = $this->getServiceContainer()->get( 'RemoteWikiFactory' )->newInstance( $databaseName );
+		} catch ( MissingWikiError ) {
+			$this->fatalError( "The wiki $databaseName does not exist." );
+		}
+
+		return $remoteWiki->getExtraFieldData( 'primary-domain', default: $defaultDomain ) ?: $defaultDomain;
 	}
 
 	private function performWikiRename(
 		string $oldDatabaseName,
 		string $newDatabaseName,
-		?int $redirectDays
+		?int $redirectDays,
+		string $performer
 	): void {
 		$wikiManagerFactory = $this->getServiceContainer()->get( 'WikiManagerFactory' );
 		$wikiManager = $wikiManagerFactory->newInstance( $oldDatabaseName );
@@ -220,8 +245,9 @@ class RenameDatabase extends Maintenance {
 		$this->wikiRenameStarted = true;
 		$rename = $wikiManager->rename(
 			newDatabaseName: $newDatabaseName,
+			redirectDomain: $this->redirectDomain,
 			redirectDays: $redirectDays,
-			performer: $this->performer
+			performer: $performer
 		);
 
 		if ( $rename ) {
@@ -234,17 +260,17 @@ class RenameDatabase extends Maintenance {
 		string $newDatabaseName
 	): void {
 		try {
-			$this->performWikiRename( $newDatabaseName, $oldDatabaseName, redirectDays: 0 );
+			// Without a performer this is not logged.
+			$this->performWikiRename( $newDatabaseName, $oldDatabaseName, redirectDays: 0, performer: '' );
 
 			$redirect = $this->replacedRedirect;
 			if ( $redirect ) {
-				$expiry = $redirect->cr_expiry;
 				$this->getRedirectManager()->add(
 					source: $newDatabaseName,
+					domain: $redirect->cr_domain,
 					target: $oldDatabaseName,
 					type: RedirectType::from( $redirect->cr_type ),
-					days: $expiry === null ? null :
-						max( 1, (int)ceil( ( (int)wfTimestamp( TS_UNIX, $expiry ) - time() ) / 86400 ) ),
+					expiry: wfTimestampOrNull( TS_ISO_8601, $redirect->cr_expiry ) ?? 'infinity',
 					performer: $redirect->cr_performer,
 					reason: (string)$redirect->cr_reason
 				);
