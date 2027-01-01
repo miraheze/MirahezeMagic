@@ -150,6 +150,7 @@ class CheckWikiDatabases extends Maintenance {
 				'cuci_wiki_map' => 'ciwm_wiki',
 			],
 			'virtual-createwiki' => [
+				'cw_redirects' => 'cr_target',
 				'cw_wikis' => 'wiki_dbname',
 			],
 			'virtual-echo-shared' => [
@@ -273,6 +274,10 @@ class CheckWikiDatabases extends Maintenance {
 				}
 			}
 		}
+
+		// The entries were deleted directly so the cached lists still have them.
+		$this->getServiceContainer()->get( 'CreateWikiDataStore' )
+			->resetDatabaseLists( isNewChanges: true );
 
 		$this->output( "Deletion of missing entries completed.\n" );
 	}

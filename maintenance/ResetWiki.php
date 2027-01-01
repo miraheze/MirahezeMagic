@@ -103,7 +103,7 @@ class ResetWiki extends Maintenance {
 
 		// Delete the wiki from CreateWiki
 		$wikiManager = $wikiManagerFactory->newInstance( $databaseName );
-		$wikiManager->delete( force: true );
+		$wikiManager->delete( force: true, keepRedirects: true );
 
 		// Drop the database
 		$dbw->query( "DROP DATABASE $databaseQuotes;", __METHOD__ );
